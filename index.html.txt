@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Arrest Rush</title>
+  <style>
+    :root{--bg:#0f1724;--panel:#071024;--accent:#16a34a;--danger:#ef4444;--muted:#9ca3af}
+    html,body{height:100%;margin:0;font-family:Inter,system-ui,Arial;background:linear-gradient(180deg,var(--bg),#071028);} 
+    .wrap{max-width:980px;margin:28px auto;color:#e6eef8;padding:18px}
+    header{display:flex;align-items:center;justify-content:space-between;gap:12px}
+    h1{font-size:20px;margin:0}
+    .controls{display:flex;gap:8px;align-items:center}
+    button{background:var(--panel);border:1px solid rgba(255,255,255,0.04);color:inherit;padding:8px 12px;border-radius:8px;cursor:pointer}
+    button:active{transform:translateY(1px)}
+    canvas{display:block;background:#062033;margin-top:16px;border-radius:10px;box-shadow:0 8px 30px rgba(2,6,23,0.6)}
+    .hud{display:flex;gap:12px;margin-top:10px;align-items:center}
+    .pill{background:rgba(255,255,255,0.03);padding:8px 10px;border-radius:8px;font-size:14px}
+    .muted{color:var(--muted);font-size:13px}
+    footer{margin-top:10px;color:var(--muted);font-size:13px}
+    .big{font-weight:700;font-size:18px}
+    @media (max-width:640px){.wrap{padding:10px}}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>Arrest Rush</h1>
+      <div class="controls">
+        <button id="startBtn">Start / Restart</button>
+        <button id="muteBtn">Mute</button>
+      </div>
+    </header>
+
+    <div class="hud">
+      <div class="pill">Score: <span id="score">0</span></div>
+      <div class="pill">Time: <span id="time">60</span>s</div>
+      <div class="pill">Level: <span id="level">1</span></div>
+      <div style="flex:1" class="muted">Move with ←↑→↓ or WASD. Press <span class="big">E</span> / <span class="big">Space</span> to arrest a suspect when nearby.</div>
+    </div>
+
+    <canvas id="game" width="900" height="520" role="img" aria-label="Arrest Rush game canvas"></canvas>
+
+    <footer>
+      High score (local): <span id="high">0</span> • Tip: host this single HTML file on GitHub Pages or any static host.
+    </footer>
+  </div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+  let keys = {};
+  let scoreEl = document.getElementById('score');
+  let timeEl = document.getElementById('time');
+  let levelEl = document.getElementById('level');
+  let highEl = document.getElementById('high');
+  let startBtn = document.getElementById('startBtn');
+  let muteBtn = document.getElementById('muteBtn');
+
+  // Game state
+  let player, suspects, lastTime, gameTime, running=false, score=0, level=1, high=0, muted=false;
+
+  // Load high score
+  try{ high = parseInt(localStorage.getItem('arrestrush_high')||'0',10)||0 }catch(e){high=0}
+  highEl.textContent = high;
+
+  function reset(){
+    player = {x:W/2,y:H-70,r:14,spd:220};
+    suspects = [];
+    score=0;level=1;gameTime=60;running=false;
+    updateHUD();
+  }
+
+  function spawnSuspect(){
+    const r=12; const x = Math.random()*(W-80)+40; const y = Math.random()*(H-220)+40;
+    const angle = Math.random()*Math.PI*2; const speed = 30+Math.random()*40 + level*6;
+    suspects.push({x,y,r,dx:Math.cos(angle)*speed, dy:Math.sin(angle)*speed, wanted: true, blink:0});
+  }
+
+  function update(dt){
+    if(!running) return;
+    // player movement
+    const s = player.spd * dt;
+    if(keys['ArrowLeft']||keys['a']) player.x -= s;
+    if(keys['ArrowRight']||keys['d']) player.x += s;
+    if(keys['ArrowUp']||keys['w']) player.y -= s;
+    if(keys['ArrowDown']||keys['s']) player.y += s;
+    player.x = Math.max(20, Math.min(W-20, player.x));
+    player.y = Math.max(20, Math.min(H-20, player.y));
+
+    // suspects
+    suspects.forEach(su=>{
+      su.x += su.dx*dt; su.y += su.dy*dt;
+      if(su.x < 20 || su.x> W-20) su.dx *= -1;
+      if(su.y < 20 || su.y> H-20) su.dy *= -1;
+      su.blink -= dt;
+      if(su.blink<0) su.blink = Math.random()*1.8 + 0.2;
+    });
+
+    // time & level
+    gameTime -= dt;
+    if(gameTime<=0){ endGame(); }
+
+    // difficulty ramp
+    const want = Math.min(10, 2 + Math.floor(score/5));
+    while(suspects.length < want) spawnSuspect();
+  }
+
+  function arrestNearest(){
+    let nearest=null, nd=9999;
+    for(const s of suspects){
+      const dx=s.x-player.x, dy=s.y-player.y; const d = Math.hypot(dx,dy);
+      if(d < 36 && d < nd){ nearest = s; nd = d }
+    }
+    if(nearest){
+      // arrest
+      score += 1; level = 1 + Math.floor(score/8);
+      gameTime += 3; // reward time
+      // remove
+      suspects.splice(suspects.indexOf(nearest),1);
+      playBeep();
+      updateHUD();
+    } else {
+      // small penalty for missed arrest
+      gameTime -= 1;
+      playBoo();
+    }
+  }
+
+  function endGame(){
+    running = false;
+    if(score > high){ high = score; try{ localStorage.setItem('arrestrush_high', String(high)); }catch(e){} highEl.textContent = high }
+    // show simple overlay
+    showOverlay(`Game over — score ${score}. Press Start to play again.`);
+  }
+
+  function updateHUD(){ scoreEl.textContent=score; timeEl.textContent=Math.max(0,Math.ceil(gameTime)); levelEl.textContent=level; }
+
+  function draw(){
+    // background
+    ctx.clearRect(0,0,W,H);
+    // grid
+    ctx.save(); ctx.globalAlpha=0.06; ctx.strokeStyle='#9fb4c6';
+    for(let x=0;x<W;x+=40){ ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,H); ctx.stroke(); }
+    for(let y=0;y<H;y+=40){ ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(W,y); ctx.stroke(); }
+    ctx.restore();
+
+    // suspects
+    suspects.forEach(su=>{
+      ctx.save();
+      const wig = Math.sin(perfNow()/120)*3;
+      ctx.translate(su.x,su.y);
+      ctx.beginPath(); ctx.fillStyle='#f8b4b4'; ctx.arc(0,0,su.r,0,Math.PI*2); ctx.fill();
+      // eyes
+      ctx.fillStyle='#111'; ctx.beginPath(); ctx.arc(-5, -3, 2.6,0,Math.PI*2); ctx.fill(); ctx.beginPath(); ctx.arc(3, -3,2.6,0,Math.PI*2); ctx.fill();
+      // hands
+      ctx.beginPath(); ctx.fillStyle='#3b82f6'; ctx.fillRect(-su.r-6,6,6,3); ctx.fillRect(su.r,6,6,3);
+      ctx.restore();
+    });
+
+    // player
+    ctx.save();
+    ctx.translate(player.x, player.y);
+    ctx.beginPath(); ctx.fillStyle='#10b981'; ctx.arc(0,0,player.r,0,Math.PI*2); ctx.fill();
+    ctx.fillStyle='#052126'; ctx.fillRect(-6,-6,12,8);
+    ctx.restore();
+
+    // HUD small
+    ctx.fillStyle='rgba(255,255,255,0.03)'; ctx.fillRect(8,8,170,56);
+    requestAnimationFrame(draw);
+  }
+
+  function perfNow(){ return performance.now(); }
+
+  // sound helpers (tiny oscillator)
+  const audioCtx = (window.AudioContext||window.webkitAudioContext) ? new (window.AudioContext||window.webkitAudioContext)() : null;
+  function playBeep(){ if(muted||!audioCtx) return; const o=audioCtx.createOscillator(); const g=audioCtx.createGain(); o.type='sine'; o.frequency.value=600; g.gain.value=0.06; o.connect(g); g.connect(audioCtx.destination); o.start(); o.stop(audioCtx.currentTime+0.08); }
+  function playBoo(){ if(muted||!audioCtx) return; const o=audioCtx.createOscillator(); const g=audioCtx.createGain(); o.type='triangle'; o.frequency.value=180; g.gain.value=0.05; o.connect(g); g.connect(audioCtx.destination); o.start(); o.stop(audioCtx.currentTime+0.14); }
+
+  // overlay
+  function showOverlay(text){
+    ctx.fillStyle='rgba(2,6,12,0.6)'; ctx.fillRect(0,0,W,H);
+    ctx.fillStyle='#fff'; ctx.font='20px Inter, Arial'; ctx.textAlign='center'; ctx.fillText(text, W/2, H/2);
+  }
+
+  // main loop
+  function loop(ts){
+    if(!lastTime) lastTime = ts; const dt = Math.min(0.05,(ts-lastTime)/1000); lastTime = ts;
+    update(dt);
+    updateHUD();
+    requestAnimationFrame(loop);
+  }
+
+  // inputs
+  window.addEventListener('keydown', e=>{ keys[e.key]=true; if(e.key===' '||e.key==='Spacebar') e.preventDefault(); if(e.key==='e' || e.key==='E' || e.key===' '){ if(running) arrestNearest(); }});
+  window.addEventListener('keyup', e=>{ keys[e.key]=false; });
+
+  // buttons
+  startBtn.addEventListener('click', ()=>{
+    reset(); running=true; lastTime=null; // slight ramp
+    score=0; gameTime=60; suspects=[]; for(let i=0;i<3;i++) spawnSuspect(); updateHUD();
+    // small intro sound
+    playBeep();
+  });
+
+  muteBtn.addEventListener('click', ()=>{ muted = !muted; muteBtn.textContent = muted? 'Unmute':'Mute'; });
+
+  // touch: simple virtual joystick (tap to move)
+  let touchTarget = null;
+  canvas.addEventListener('touchstart', e=>{
+    e.preventDefault(); const t = e.touches[0]; touchTarget = {x:t.clientX - canvas.getBoundingClientRect().left, y:t.clientY - canvas.getBoundingClientRect().top};
+    // move player toward touch
+    const dx = touchTarget.x - player.x; const dy = touchTarget.y - player.y; const dist = Math.hypot(dx,dy);
+    if(dist > 10){ player.x += dx*0.05; player.y += dy*0.05; }
+  },{passive:false});
+  canvas.addEventListener('touchmove', e=>{ e.preventDefault(); const t = e.touches[0]; touchTarget = {x:t.clientX - canvas.getBoundingClientRect().left, y:t.clientY - canvas.getBoundingClientRect().top}; },{passive:false});
+  canvas.addEventListener('touchend', e=>{ touchTarget = null; },{passive:false});
+
+  // autosave high score periodically
+  setInterval(()=>{ try{ localStorage.setItem('arrestrush_high', String(high)) }catch(e){} },5000);
+
+  // initial
+  reset(); draw(); requestAnimationFrame(loop);
+
+})();
+</script>
+</body>
+</html>
